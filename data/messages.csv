@@ -1,0 +1,5 @@
+﻿message_id,person_id,linkedin_url,message_content,generation_date,approval_status
+MSG-0001,PER-0001,https://www.linkedin.com/in/sujay-hegde-5922b1351,hi Sujay whats up,2026-12-28T12:08:01+05:30,approved
+MSG-0002,PER-0002,https://www.linkedin.com/in/prajwal-sunnagar-718979417,hi Prajwal whats up,2026-12-28T12:08:01+05:30,approved
+MSG-0003,PER-0003,https://www.linkedin.com/in/shreyank-s-22a9b53b7,hi Shreyank whats up,2026-12-28T12:08:02+05:30,approved
+MSG-0004,PER-0004,https://www.linkedin.com/in/rithik-sai-3348a5312,hi Rithik whats up,2026-12-28T12:08:02+05:30,approved

@@ -1,0 +1,5 @@
+﻿operation_id,person_id,person_name,linkedin_url,message_id,message_content,status,created_at,executed_at
+OP-0001,PER-0001,Sujay Hegde,https://www.linkedin.com/in/sujay-hegde-5922b1351,MSG-0001,hi Sujay whats up,sent_ui,2026-12-28T12:08:01+05:30,2026-12-28T12:11:49+05:30
+OP-0002,PER-0002,Prajwal Sunnagar,https://www.linkedin.com/in/prajwal-sunnagar-718979417,MSG-0002,hi Prajwal whats up,sent_ui,2026-12-28T12:08:01+05:30,2026-12-28T12:12:13+05:30
+OP-0003,PER-0003,Shreyank S,https://www.linkedin.com/in/shreyank-s-22a9b53b7,MSG-0003,hi Shreyank whats up,sent_ui,2026-12-28T12:08:02+05:30,2026-12-28T12:12:36+05:30
+OP-0004,PER-0004,Rithik Sai,https://www.linkedin.com/in/rithik-sai-3348a5312,MSG-0004,hi Rithik whats up,sent_ui,2026-12-28T12:08:02+05:30,2026-12-28T12:12:57+05:30

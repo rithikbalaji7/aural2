@@ -1,0 +1,5 @@
+﻿person_id,name,company,job_title,linkedin_url,confidence_score,discovery_date,verification_status
+PER-0001,Sujay Hegde,,,https://www.linkedin.com/in/sujay-hegde-5922b1351,0.0,,verified
+PER-0002,Prajwal Sunnagar,,,https://www.linkedin.com/in/prajwal-sunnagar-718979417,0.0,,verified
+PER-0003,Shreyank S,,,https://www.linkedin.com/in/shreyank-s-22a9b53b7,0.0,,verified
+PER-0004,Rithik Sai,,,https://www.linkedin.com/in/rithik-sai-3348a5312,0.0,,verified
