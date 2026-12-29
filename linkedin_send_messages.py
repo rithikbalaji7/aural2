@@ -180,7 +180,12 @@ def send_to(page: Page, name: str, url: str, message: str) -> str:
             screenshot=image)
         return "stopped"
 
-    compose_text = page.locator("body").inner_text(timeout=4000).casefold()
+    # The recipient's name can load after the message box, so wait for it.
+    for _ in range(30):
+        compose_text = page.locator("body").inner_text(timeout=4000).casefold()
+        if name.casefold() in compose_text:
+            break
+        page.wait_for_timeout(500)
     if name.casefold() not in compose_text:
         image = capture(page, "named_recipient_mismatch")
         log("verify_recipient", "stopped_recipient_mismatch", name, page.url, message,

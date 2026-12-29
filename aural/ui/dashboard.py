@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import requests
+import linkedin_send_messages as send_log
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -72,6 +73,16 @@ def create_app(settings=None):
                           f"--user-data-dir={Path.home() / '.aural-chrome'}", "https://www.linkedin.com/feed/"])
         return {"started": True}
 
+    NAME_STOPS = ("stopped_name_mismatch", "stopped_recipient_mismatch")
+
+    def last_stop(op):
+        if op["status"] != "stopped_security_prompt" or not send_log.RESULTS.exists():
+            return {}
+        with send_log.RESULTS.open(newline="", encoding="utf-8-sig") as f:
+            rows = [r for r in csv.DictReader(f) if r["target_name"] == op["person_name"]
+                    and r["message_text"] == op["message_content"]]
+        return rows[-1] if rows else {}
+
     @app.get("/")
     def index():
         return FileResponse(Path(__file__).with_name("dashboard.html"))
@@ -83,7 +94,8 @@ def create_app(settings=None):
             "contacts": list(by_id.values()),
             "uncertain": people.get_uncertain_matches(),
             "pending": [{**by_id.get(m["person_id"], {}), **m} for m in messages.list_messages("pending_review")],
-            "operations": ops.list_operations(),
+            "operations": [{**o, "stop": last_stop(o).get("status", ""), "detail": last_stop(o).get("details", "")}
+                           for o in ops.list_operations()],
             "history": ops.get_execution_history(),
             "runs": scheduler.list_runs(),
             "reports": [{"name": f.name, "text": f.read_text(encoding="utf-8")}
@@ -211,15 +223,23 @@ def create_app(settings=None):
         return locked(run)
 
     @app.post("/api/operations/{op_id}/retry")
-    def retry(op_id: str):
+    def retry(op_id: str, d: dict = Body({})):
         def run():
             op = next((o for o in ops.list_operations() if o["operation_id"] == op_id), None)
             if not op:
                 raise KeyError(f"Unknown operation: {op_id}")
             # Only the message-box timeout is certain to have happened before Send was clicked.
             error = op["last_error"]
-            if op["status"] != "failed" or "Locator.wait_for" not in error or "contenteditable" not in error:
+            box_timeout = op["status"] == "failed" and "Locator.wait_for" in error and "contenteditable" in error
+            if not box_timeout and last_stop(op).get("status") not in NAME_STOPS:
                 raise HTTPException(409, "This one can't be retried safely. Check the chat on LinkedIn.")
+            name = str(d.get("name", "")).strip()
+            if name:
+                with p.db.connect() as conn:
+                    for table in ("people", "operations"):
+                        column = "name" if table == "people" else "person_name"
+                        conn.execute(f"UPDATE {table} SET {column} = ? WHERE person_id = ?", (name, op["person_id"]))
+                p.db.export_all_csvs()
             return ops.mark_result(op_id, "approved", executed_at="")
         return locked(run)
 

@@ -98,3 +98,19 @@ def test_retry_only_when_nothing_was_sent(tmp_path):
     assert c.post(f"/api/operations/{oid}/retry", headers=H).status_code == 409
     ops.mark_result(oid, "failed", error="TimeoutError: Locator.wait_for: div[contenteditable]")
     assert c.post(f"/api/operations/{oid}/retry", headers=H).json()["status"] == "approved"
+
+
+def test_retry_after_name_mismatch(tmp_path, monkeypatch):
+    from aural.operations.operations_manager import OperationsManager
+    from aural.pipeline import AuralPipeline
+    import linkedin_send_messages as log
+
+    monkeypatch.setattr(log, "RESULTS", tmp_path / "results.csv")
+    c = make(tmp_path)
+    c.post("/api/people", json={"name": "Asha Rao", "linkedin_url": URL}, headers=H)
+    ops = OperationsManager(AuralPipeline(Settings.from_env(root_dir=tmp_path)).db)
+    op = ops.list_operations()[0]
+    ops.mark_result(op["operation_id"], "stopped_security_prompt")
+    log.record(target_name="Asha Rao", message_text=op["message_content"], status="stopped_name_mismatch")
+    r = c.post(f"/api/operations/{op['operation_id']}/retry", json={"name": "Asha R"}, headers=H)
+    assert r.json()["status"] == "approved" and r.json()["person_name"] == "Asha R"
