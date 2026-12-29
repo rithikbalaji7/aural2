@@ -83,3 +83,18 @@ def test_import_unified_format(tmp_path):
     text = f"name,company,job_title,linkedin_url,additional_context\nAsha Rao,Acme,Manager,{URL},Met\n"
     assert c.post("/api/import", json={"csv": text}, headers=H).json() == {"added": 1, "skipped": []}
     assert c.get("/api/state").json()["contacts"][0]["linkedin_url"] == URL
+
+
+def test_retry_only_when_nothing_was_sent(tmp_path):
+    from aural.operations.operations_manager import OperationsManager
+    from aural.pipeline import AuralPipeline
+
+    c = make(tmp_path)
+    c.post("/api/people", json={"name": "Asha Rao", "linkedin_url": URL}, headers=H)
+    s = Settings.from_env(root_dir=tmp_path)
+    ops = OperationsManager(AuralPipeline(s).db)
+    oid = ops.list_operations()[0]["operation_id"]
+    ops.mark_result(oid, "failed", error="Something else")
+    assert c.post(f"/api/operations/{oid}/retry", headers=H).status_code == 409
+    ops.mark_result(oid, "failed", error="TimeoutError: Locator.wait_for: div[contenteditable]")
+    assert c.post(f"/api/operations/{oid}/retry", headers=H).json()["status"] == "approved"

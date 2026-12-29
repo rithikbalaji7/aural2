@@ -210,6 +210,19 @@ def create_app(settings=None):
             return messages.get_message(mid)
         return locked(run)
 
+    @app.post("/api/operations/{op_id}/retry")
+    def retry(op_id: str):
+        def run():
+            op = next((o for o in ops.list_operations() if o["operation_id"] == op_id), None)
+            if not op:
+                raise KeyError(f"Unknown operation: {op_id}")
+            # Only the message-box timeout is certain to have happened before Send was clicked.
+            error = op["last_error"]
+            if op["status"] != "failed" or "Locator.wait_for" not in error or "contenteditable" not in error:
+                raise HTTPException(409, "This one can't be retried safely. Check the chat on LinkedIn.")
+            return ops.mark_result(op_id, "approved", executed_at="")
+        return locked(run)
+
     @app.post("/api/send")
     def send(d: dict = Body(...)):
         sender = MessageSender(s)

@@ -164,10 +164,14 @@ def send_to(page: Page, name: str, url: str, message: str) -> str:
         pass
     page.wait_for_timeout(1200)
 
-    composer = page.locator(
-        "div[contenteditable='true'][role='textbox'], div[contenteditable='true'], textarea"
-    ).first
-    composer.wait_for(state="visible", timeout=15000)
+    # Only visible boxes: LinkedIn pages can contain hidden ones that come first.
+    boxes = page.locator("div[contenteditable='true']:visible, textarea:visible")
+    boxes.first.wait_for(state="visible", timeout=30000)
+    if boxes.count() != 1:
+        log("open_composer", "stopped_ambiguous_composer", name, page.url, message,
+            f"Expected one message box; found {boxes.count()}. Close other chats. No message was sent.")
+        return "stopped"
+    composer = boxes.first
     page.wait_for_timeout(700)  # Fixed composer-settle wait.
     if is_security_prompt(page):
         image = capture(page, "named_security_prompt")
