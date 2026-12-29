@@ -6,7 +6,7 @@ aside{width:220px;flex:none;background:var(--soft);padding:48px 20px}aside label
 .page{flex:1;min-width:0;max-width:960px;margin:auto;align-self:flex-start;padding:48px 32px}
 h1{font-size:38px;margin:0}h2{font-size:28px}small{color:#777}
 .card{border:1px solid var(--line);border-radius:8px;padding:16px;margin:12px 0}
-input:not([type=radio]),textarea{font:inherit;width:100%;box-sizing:border-box;background:var(--soft);border:1px solid var(--soft);border-radius:8px;padding:9px 12px;margin:4px 0;color:inherit}
+input:not([type=radio]):not([type=checkbox]),textarea{font:inherit;width:100%;box-sizing:border-box;background:var(--soft);border:1px solid var(--soft);border-radius:8px;padding:9px 12px;margin:4px 0;color:inherit}
 input:focus,textarea:focus{outline:0;border-color:var(--red)}input[type=radio]{accent-color:var(--red)}textarea{min-height:100px}
 button{font:inherit;background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 14px;margin:4px 4px 4px 0;cursor:pointer;color:inherit}
 button:hover{border-color:var(--red)}button:focus-visible{outline:2px solid var(--red)}
@@ -16,6 +16,8 @@ dialog{max-width:min(640px,90vw);border:1px solid var(--line);border-radius:8px;
 progress{display:block;width:100%;accent-color:var(--red)}
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;border:1px solid var(--line);font-size:14px}td,th{border:1px solid var(--line);padding:6px 10px;text-align:left}th{color:#777;font-weight:400;background:#fafafa;text-transform:capitalize}
 pre{white-space:pre-wrap}a{overflow-wrap:anywhere}#note:not(:empty){position:sticky;top:0;background:#eaf7ee;border-radius:8px;padding:12px;margin:12px 0}
+aside label{border-radius:6px;padding:6px 8px}aside label:has(:checked){background:#fff;font-weight:600}
+.metrics div{border:1px solid var(--line);border-radius:10px;padding:14px;box-shadow:0 1px 4px #0001}
 @media(max-width:640px){body{display:block}aside{width:auto;padding:12px 20px}.page{padding:20px}}
 </style>
 <aside><h3>Navigation</h3><small>Select Page</small><nav></nav></aside>
@@ -24,12 +26,19 @@ pre{white-space:pre-wrap}a{overflow-wrap:anywhere}#note:not(:empty){position:sti
 <section id="add" hidden><h2>Add New Contacts</h2>
 <label>Contact Name (required)<input id="name"></label><label>Company Name<input id="company"></label><label>Job Title<input id="job_title"></label><label>LinkedIn Profile URL (optional)<input id="linkedin_url" placeholder="https://www.linkedin.com/in/…"></label><label>Additional Context<input id="additional_context"></label>
 <button onclick="addPerson()">Add Contact</button>
-<p><label>Import contacts from CSV<br><input type="file" accept=".csv" onchange="upload(this)"></label></p>
+<p><label>Import contacts from CSV<br><input type="file" accept=".csv" onchange="preview(this)"></label></p><div id="preview"></div>
 <button onclick="$('#formats').showModal()">View CSV format</button>
 <dialog id="formats"><h3>CSV format</h3><pre style="white-space:pre-wrap">name,company,job_title,linkedin_url,additional_context
 Asha Rao,Acme,Sales Manager,https://www.linkedin.com/in/asha-rao,Met at a conference</pre>
 <p>The first row must be the headings. Name is required. Add the URL if you have it.</p><form method="dialog"><button>Close</button></form></dialog>
 <button onclick="act('/api/pipeline')">Run Discovery &amp; Draft Messages</button></section>
+<section id="contactsPage" hidden><h2>Contacts</h2><input type="search" id="q" aria-label="Search contacts" placeholder="Search name, company or status" oninput="draw()"><div id="list"></div></section>
+<section id="drafts" hidden><h2>Draft Messages</h2><p>Write up to three messages. <b>{name}</b> becomes the first name and <b>{company}</b> the company.</p>
+<div id="tpls"></div><h3>Who gets which message?</h3><p>Tick contacts, then choose a message. Repeat for the next group.</p>
+<input type="search" id="pq" aria-label="Search contacts to pick" placeholder="Search contacts" oninput="draw()">
+<button onclick="pickAll()">Select all shown</button><button onclick="picked.clear();draw()">Clear</button><div id="pick"></div>
+<label><input type="checkbox" id="again"> Send a follow-up to people already marked Sent (the message must be new)</label>
+<p><button onclick="apply(0)">Use Message 1</button><button onclick="apply(1)">Use Message 2</button><button onclick="apply(2)">Use Message 3</button></p></section>
 <section id="send" hidden><h2>Send Messages</h2><b id="quota"></b><progress id="meter" aria-labelledby="quota"></progress><p id="chrome"></p>
 <button onclick="openChrome()">Open Chrome</button>
 <button onclick="send(true)">Preview (nothing is sent)</button><button class="red" onclick="send(false)">Send Approved Messages</button></section>
@@ -47,7 +56,20 @@ const summary=r=>(r.sent_ui||0)+' sent. '+r.details.map(d=>d.person_name+' – '
 async function send(dry){if(!dry&&!confirm('Send all approved messages on LinkedIn now?'))return;const d=await act('/api/send',{dry_run:dry});if(dry&&d)note('Dry run — '+summary(d))}
 async function openChrome(){if(await act('/api/chrome')){note('Chrome is open. Sign in to LinkedIn there.');setTimeout(load,3000)}}
 async function addPerson(){const b={};for(const k of ['name','company','job_title','linkedin_url','additional_context'])b[k]=$('#'+k).value;if(await act('/api/people',b))for(const k in b)$('#'+k).value=''}
-async function upload(i){if(i.files[0])await act('/api/import',{csv:await i.files[0].text()});i.value=''}
+let csvText='';
+function rows(t){const out=[];let row=[],cell='',q=false;for(let i=0;i<t.length;i++){const c=t[i];if(q){if(c=='"'&&t[i+1]=='"'){cell+='"';i++}else if(c=='"')q=false;else cell+=c}else if(c=='"')q=true;else if(c==','){row.push(cell);cell=''}else if(c=='\n'){row.push(cell);out.push(row);row=[];cell=''}else if(c!='\r')cell+=c}if(cell||row.length){row.push(cell);out.push(row)}return out.filter(r=>r.some(x=>x.trim()))}
+async function preview(i){if(!i.files[0])return;csvText=(await i.files[0].text()).replace(/^\uFEFF/,'');let r=rows(csvText);const h=r.findIndex(x=>x[0]=='First Name'||x.some(c=>c.trim().toLowerCase()=='name'));r=r.slice(Math.max(h,0));
+ $('#preview').innerHTML=`<div class="card"><b>Preview: ${Math.max(r.length-1,0)} contacts</b> (nothing is uploaded yet)<div class="scroll" style="max-height:300px;overflow:auto"><table>${r.slice(0,101).map((x,n)=>'<tr>'+x.map(c=>(n?'<td>':'<th>')+E(c)).join('')+'</tr>').join('')}</table></div>${r.length>101?'<small>Showing the first 100.</small><br>':''}<button class="red" onclick="upload()">Upload</button><button onclick="cancelCsv()">Cancel</button></div>`}
+function cancelCsv(){$('#preview').innerHTML='';$('input[type=file]').value=''}
+async function upload(){if(await act('/api/import',{csv:csvText}))cancelCsv()}
+const picked=new Set();
+const found=(box)=>{const q=$(box).value.toLowerCase();return S.contacts.filter(p=>`${p.name} ${p.company} ${status(p)}`.toLowerCase().includes(q))};
+const load3=()=>{try{return JSON.parse(localStorage.getItem('aural-templates'))}catch{return null}};
+const tpls=load3()||['Hi {name}, hope you are doing well! I would like to connect.','Hi {name}, I would love to hear about your work at {company}.','Hi {name}, just following up.'];
+$('#tpls').innerHTML=tpls.map((t,i)=>`<label>Message ${i+1}<textarea data-i="${i}">${E(t)}</textarea></label>`).join('');
+$('#tpls').oninput=e=>{tpls[e.target.dataset.i]=e.target.value;try{localStorage.setItem('aural-templates',JSON.stringify(tpls))}catch{}};
+function pickAll(){found('#pq').forEach(p=>picked.add(p.person_id));draw()}
+async function apply(i){if(!picked.size)return note('Tick at least one contact first.');const d=await act('/api/drafts',{template:tpls[i],person_ids:[...picked],again:$('#again').checked});if(d){$('#again').checked=false;picked.forEach(id=>{const m=S.pending.find(x=>x.person_id==id);if(m)delete drafts[m.message_id]});picked.clear();draw();note(`${d.added} drafts ready in Review messages.`+(d.skipped.length?' Skipped: '+d.skipped.join('; '):''))}}
 const text=m=>drafts[m.message_id]??m.message_content;
 async function msg(id,a){const m=S.pending.find(x=>x.message_id==id);if(await act(`/api/messages/${id}/${a}`,{content:text(m)}))delete drafts[id]}
 async function all(){const l=[...S.pending];if(!confirm(`Approve all ${l.length} messages?`))return;for(const m of l)await msg(m.message_id,'approve')}
@@ -63,10 +85,12 @@ const why=o=>nameStop(o)?'Nothing was sent. '+o.detail:o.detail?o.detail:canRetr
 const history=()=>S.operations.length?`<div class="scroll"><table><tr><th>Name<th>Status<th>What happened<th></tr>${S.operations.map(o=>`<tr><td>${E(o.person_name)}<td>${E(LABEL[o.status]||o.status)}<td>${why(o)}<td>${nameStop(o)?`<button onclick="fixName('${E(o.operation_id)}')">Check name &amp; try again</button>`:canRetry(o)?`<button onclick="act('/api/operations/${E(o.operation_id)}/retry')">Try again</button>`:''}</tr>`).join('')}</table></div>`:'<p>Nothing sent yet.</p>';
 const guide='<div class="card"><b>How to send messages</b><ol><li><b>Add Contacts:</b> add people, then click Run Discovery &amp; Draft Messages.</li><li><b>Review messages:</b> read each message and click Accept &amp; Approve.</li><li><b>Send Messages:</b> click Open Chrome, sign in, then Send Approved Messages.</li><li><b>Send history:</b> check what was sent.</li></ol></div>';
 const sent=p=>S.operations.some(o=>o.person_id==p.person_id&&o.status=='sent_ui');
-async function del(id){const c=S.contacts.find(x=>x.person_id==id);if(confirm(`Delete ${c.name} and any unsent drafts?`))await act(`/api/people/${id}/delete`)}
-const contacts=c=>c.length?`<div class="scroll"><table><tr><th>Name<th>Company<th>Profile URL<th>Status<th></tr>${c.map(p=>`<tr><td>${E(p.name)}<td>${E(p.company)}<td>${link(p.linkedin_url)}<td>${status(p)}<td>${S.history.some(o=>o.person_id==p.person_id)?'<small>Kept: has send history</small>':`<button onclick="del('${E(p.person_id)}')">Delete</button>`}</tr>`).join('')}</table></div>`:'<p>No contacts yet. Add one in Add Contacts.</p>';
+async function del(id){const c=S.contacts.find(x=>x.person_id==id);if(confirm(`Delete ${c.name} and any unsent drafts? Send history is kept.`))await act(`/api/people/${id}/delete`)}
+const contacts=c=>c.length?`<div class="scroll"><table><tr><th>Name<th>Company<th>Profile URL<th>Status<th></tr>${c.map(p=>`<tr><td>${E(p.name)}<td>${E(p.company)}<td>${link(p.linkedin_url)}<td>${status(p)}<td><button onclick="del('${E(p.person_id)}')">Delete</button></tr>`).join('')}</table></div>`:'<p>No contacts found.</p>';
 const views={
-'Dashboard':()=>{const c=S.contacts,n=c.filter(sent).length;return '<h2>Dashboard</h2>'+guide+'<div class="metrics">'+[['Total Contacts',c.length],['Not sent yet',c.length-n],['Sent',n]].map(([k,v])=>`<div>${k}<b>${v}</b></div>`).join('')+'</div><h2>Contact List</h2>'+contacts(c)},
+'Dashboard':()=>{const c=S.contacts,n=c.filter(sent).length;return '<h2>Dashboard</h2>'+(S.job.result?`<div class="card"><b>Last send:</b> ${E(summary(S.job.result))}</div>`:'')+guide+'<div class="metrics">'+[['Total Contacts',c.length],['Not sent yet',c.length-n],['Sent',n]].map(([k,v])=>`<div>${k}<b>${v}</b></div>`).join('')+'</div>'},
+'Contacts':()=>'',
+'Draft Messages':()=>'',
 'Add Contacts':()=>'',
 'Send Messages':()=>'',
 'Review messages':()=>S.pending.length?`<button class="red" onclick="all()">Approve All</button>`+S.pending.map(m=>`<div class="card">${who(m)}<div>${link(m.linkedin_url)}</div>
@@ -80,9 +104,11 @@ const views={
 function draw(){$('#quota').textContent=`Sent today: ${S.sent_today} of ${S.cap||'no limit'}`;
  $('#meter').max=S.cap||1;$('#meter').value=S.cap?S.sent_today:0;
  $('#chrome').textContent=S.chrome?'Chrome is connected.':'Chrome is not connected. Click Open Chrome, sign in to LinkedIn, and keep that tab open.';
- const j=S.job;if(j.running)note('Sending…');else if(j.error)note(j.error);else if(j.result&&$('#note').textContent=='Sending…')note('Finished — '+summary(j.result));
- $('nav').innerHTML=Object.keys(views).map(k=>`<label><input type="radio" name="page" ${k==tab?'checked':''} onchange="tab='${k}';draw()"> ${k}${k=='Review messages'?` (${S.pending.length})`:k=='Uncertain matches'?` (${S.uncertain.length})`:''}</label>`).join('');
- $('#add').hidden=tab!='Add Contacts';$('#send').hidden=tab!='Send Messages';
+ const j=S.job;if(j.running)note('Sending…');else if(j.error)note(j.error);else if(j.result&&$('#note').textContent=='Sending…'){note('');tab='Dashboard'}
+ $('nav').innerHTML=Object.keys(views).map(k=>`<label><input type="radio" name="page" ${k==tab?'checked':''} onchange="tab='${k}';if(!S.job.running)note('');draw()"> ${k}${k=='Review messages'?` (${S.pending.length})`:k=='Uncertain matches'?` (${S.uncertain.length})`:''}</label>`).join('');
+ $('#add').hidden=tab!='Add Contacts';$('#contactsPage').hidden=tab!='Contacts';$('#drafts').hidden=tab!='Draft Messages';
+ $('#list').innerHTML=contacts(found('#q'));
+ $('#pick').innerHTML=`<div class="card" style="max-height:260px;overflow:auto">${found('#pq').map(p=>`<label style="display:block"><input type="checkbox" ${picked.has(p.person_id)?'checked':''} onchange="this.checked?picked.add('${E(p.person_id)}'):picked.delete('${E(p.person_id)}')"> ${E(p.name)} <small>${E(p.company)}</small></label>`).join('')||'No contacts found.'}</div>`;$('#send').hidden=tab!='Send Messages';
  if(!document.activeElement.matches('main input,main textarea'))$('main').innerHTML=views[tab]()}
 load();setInterval(()=>S?.job.running&&load(),3000);
 </script>

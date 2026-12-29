@@ -114,3 +114,47 @@ def test_retry_after_name_mismatch(tmp_path, monkeypatch):
     log.record(target_name="Asha Rao", message_text=op["message_content"], status="stopped_name_mismatch")
     r = c.post(f"/api/operations/{op['operation_id']}/retry", json={"name": "Asha R"}, headers=H)
     assert r.json()["status"] == "approved" and r.json()["person_name"] == "Asha R"
+
+
+def test_group_drafts(tmp_path):
+    c = make(tmp_path)
+    csv_text = f"First Name,Last Name,URL\nAsha,Rao,{URL}\n"
+    c.post("/api/import", json={"csv": csv_text}, headers=H)
+    pid = c.get("/api/state").json()["contacts"][0]["person_id"]
+    for text in ("Hi {name}", "Hello {name}"):
+        assert c.post("/api/drafts", json={"template": text, "person_ids": [pid]}, headers=H).json()["added"] == 1
+    state = c.get("/api/state").json()
+    assert [m["message_content"] for m in state["pending"]] == ["Hello Asha"]
+    assert state["operations"][0]["message_content"] == "Hello Asha"
+
+
+def test_follow_up(tmp_path):
+    from aural.operations.operations_manager import OperationsManager
+    from aural.pipeline import AuralPipeline
+
+    c = make(tmp_path)
+    pid = c.post("/api/people", json={"name": "Asha Rao", "linkedin_url": URL}, headers=H).json()["person_id"]
+    mid = c.get("/api/state").json()["pending"][0]["message_id"]
+    c.post(f"/api/messages/{mid}/approve", json={}, headers=H)
+    ops = OperationsManager(AuralPipeline(Settings.from_env(root_dir=tmp_path)).db)
+    ops.mark_result(ops.list_operations()[0]["operation_id"], "sent_ui")
+    body = {"template": "Following up, {name}", "person_ids": [pid]}
+    assert c.post("/api/drafts", json=body, headers=H).json()["added"] == 0
+    assert c.post("/api/drafts", json={**body, "again": True}, headers=H).json()["added"] == 1
+    assert c.get("/api/state").json()["pending"][0]["message_content"] == "Following up, Asha"
+
+
+def test_delete_contact_with_history(tmp_path):
+    from aural.operations.operations_manager import OperationsManager
+    from aural.pipeline import AuralPipeline
+
+    c = make(tmp_path)
+    person = {"name": "Asha Rao", "linkedin_url": URL}
+    pid = c.post("/api/people", json=person, headers=H).json()["person_id"]
+    ops = OperationsManager(AuralPipeline(Settings.from_env(root_dir=tmp_path)).db)
+    ops.mark_result(ops.list_operations()[0]["operation_id"], "sent_ui")
+    assert c.post(f"/api/people/{pid}/delete", headers=H).status_code == 200
+    state = c.get("/api/state").json()
+    assert not state["contacts"] and len(state["operations"]) == 1
+    c.post("/api/people", json=person, headers=H)
+    assert len(c.get("/api/state").json()["contacts"]) == 1

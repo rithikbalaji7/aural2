@@ -91,7 +91,7 @@ def create_app(settings=None):
     def state():
         by_id = {x["person_id"]: x for x in people.list_people()}
         return {
-            "contacts": list(by_id.values()),
+            "contacts": [x for x in by_id.values() if x["verification_status"] != "deleted"],
             "uncertain": people.get_uncertain_matches(),
             "pending": [{**by_id.get(m["person_id"], {}), **m} for m in messages.list_messages("pending_review")],
             "operations": [{**o, "stop": last_stop(o).get("status", ""), "detail": last_stop(o).get("details", "")}
@@ -118,9 +118,14 @@ def create_app(settings=None):
         def run():
             person = people.add_person(
                 name, *(str(d.get(k, "")) for k in ("company", "job_title", "additional_context")))
+            if person["verification_status"] == "deleted":  # added again, so show it again
+                with p.db.connect() as conn:
+                    conn.execute("UPDATE people SET verification_status = 'needs_review' WHERE person_id = ?",
+                                 (person["person_id"],))
+                p.db.export_all_csvs()
             if not url:
                 return person
-            if any(x["linkedin_url"] == url and x["person_id"] != person["person_id"] for x in people.list_people()):
+            if any(x["linkedin_url"] == url and x["person_id"] != person["person_id"] and x["verification_status"] != "deleted" for x in people.list_people()):
                 raise HTTPException(409, "Contact saved, but that URL already belongs to someone else.")
             return p.verify_person_and_prepare(person["person_id"], linkedin_url=url)
         return locked(run)
@@ -151,10 +156,10 @@ def create_app(settings=None):
             if not url:
                 skipped.append(f"{r['name']}: URL is not a LinkedIn profile")
                 continue
-            if any(x["linkedin_url"] == url for x in people.list_people()):
+            if any(x["linkedin_url"] == url and x["verification_status"] != "deleted" for x in people.list_people()):
                 continue
             person = people.add_person(r["name"], r.get("company", ""), r["job_title"])
-            if person["linkedin_url"]:
+            if person["linkedin_url"] and person["verification_status"] != "deleted":
                 skipped.append(f"{r['name']}: already saved with another URL")
                 continue
             people.update_verification(person["person_id"], "verified", linkedin_url=url,
@@ -183,9 +188,15 @@ def create_app(settings=None):
         def run():
             if not people.get_person(pid):
                 raise KeyError(f"Unknown contact: {pid}")
-            # Sent history is what stops the same person being messaged twice.
             if any(o["person_id"] == pid for o in ops.get_execution_history()):
-                raise HTTPException(409, "This contact has send history, so it can't be deleted.")
+                # Hide the contact but keep send records: they block repeats and count towards the daily limit.
+                with p.db.connect() as conn:
+                    conn.execute("UPDATE messages SET approval_status = 'rejected' WHERE person_id = ? AND message_id IN "
+                                 "(SELECT message_id FROM operations WHERE executed_at = '')", (pid,))
+                    conn.execute("UPDATE operations SET status = 'cancelled' WHERE person_id = ? AND executed_at = ''", (pid,))
+                    conn.execute("UPDATE people SET verification_status = 'deleted' WHERE person_id = ?", (pid,))
+                p.db.export_all_csvs()
+                return {"deleted": pid}
             with p.db.connect() as conn:
                 for table in ("operations", "messages", "discovery_history", "people"):
                     conn.execute(f"DELETE FROM {table} WHERE person_id = ?", (pid,))
@@ -229,6 +240,8 @@ def create_app(settings=None):
             if not op:
                 raise KeyError(f"Unknown operation: {op_id}")
             # Only the message-box timeout is certain to have happened before Send was clicked.
+            if (people.get_person(op["person_id"]) or {}).get("verification_status") == "deleted":
+                raise HTTPException(409, "This contact was deleted.")
             error = op["last_error"]
             box_timeout = op["status"] == "failed" and "Locator.wait_for" in error and "contenteditable" in error
             if not box_timeout and last_stop(op).get("status") not in NAME_STOPS:
@@ -241,6 +254,47 @@ def create_app(settings=None):
                         conn.execute(f"UPDATE {table} SET {column} = ? WHERE person_id = ?", (name, op["person_id"]))
                 p.db.export_all_csvs()
             return ops.mark_result(op_id, "approved", executed_at="")
+        return locked(run)
+
+    @app.post("/api/drafts")
+    def drafts(d: dict = Body(...)):
+        template = str(d.get("template", "")).strip()
+        if not template:
+            raise ValueError("Write the message first.")
+        def run():
+            out = {"added": 0, "skipped": []}
+            contacted = {o["person_id"] for o in ops.get_execution_history()}
+            approved = {m["person_id"] for m in messages.list_messages("approved")}
+            waiting = {m["person_id"]: m for m in messages.list_messages("pending_review")}
+            for pid in d.get("person_ids", []):
+                x = people.get_person(str(pid))
+                if not x:
+                    continue
+                history = sorted((o for o in ops.list_operations() if o["person_id"] == pid), key=lambda o: o["operation_id"])
+                # A follow-up is only for someone whose last message was confirmed sent.
+                follow_up = bool(d.get("again")) and bool(history) and history[-1]["status"] == "sent_ui"
+                blocked = (pid in contacted or pid in approved) and not follow_up and pid not in waiting
+                if blocked or x["verification_status"] != "verified" or not x["linkedin_url"]:
+                    why = ("has no verified LinkedIn URL" if x["verification_status"] != "verified" or not x["linkedin_url"]
+                           else "already sent. Tick the follow-up box to send a new message" if history and history[-1]["status"] == "sent_ui"
+                           else "has a message already approved or needing a check on LinkedIn")
+                    out["skipped"].append(f"{x['name']}: {why}")
+                    continue
+                text = template.replace("{name}", x["name"].split()[0]).replace("{company}", x["company"] or "your company")
+                if any(o["message_content"] == text and o["status"] == "sent_ui" for o in history):
+                    out["skipped"].append(f"{x['name']}: already received this exact message")
+                    continue
+                if follow_up and pid not in waiting:
+                    for m in messages.list_messages("approved"):
+                        if m["person_id"] == pid:
+                            messages.set_approval_status(m["message_id"], "superseded")
+                if pid in waiting:
+                    messages.update_message_content(waiting[pid]["message_id"], text)
+                else:
+                    msg, _ = messages.create_message(person_id=pid, linkedin_url=x["linkedin_url"], message_content=text)
+                    ops.create_operation_for_message(msg["message_id"])
+                out["added"] += 1
+            return out
         return locked(run)
 
     @app.post("/api/send")
